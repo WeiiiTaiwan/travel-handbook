@@ -81,7 +81,7 @@
   </button>
 
   <!-- Modal 1: 輸入旅程密語 -->
-  <div id="roomModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+  <div id="roomModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-white w-full max-w-sm rounded-2xl p-5 shadow-xl">
       <h3 class="text-lg font-bold text-slate-800 mb-1">🔑 輸入旅程專屬密語</h3>
       <p class="text-xs text-slate-500 mb-4 leading-relaxed">請輸入你在 Firebase 規則中設定的密語（例如 <code class="bg-slate-100 px-1 rounded">my-trip-2026</code>）。與旅伴輸入相同密語即可共同即時編輯。</p>
@@ -196,36 +196,23 @@
     </div>
   </div>
 
-  <!-- Firebase 即時同步邏輯 -->
+  <!-- Firebase 即時同步與離線快取邏輯 -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
     import {
-      getFirestore, collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot
+      getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+      collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-    // ========================================================
-    // ★★★ 請把你的 firebaseConfig 貼在這裡 ★★★
-    // Import the functions you need from the SDKs you need
-import { initializeApp } from "firebase/app";
-import { getAnalytics } from "firebase/analytics";
-// TODO: Add SDKs for Firebase products that you want to use
-// https://firebase.google.com/docs/web/setup#available-libraries
-
-// Your web app's Firebase configuration
-// For Firebase JS SDK v7.20.0 and later, measurementId is optional
-const firebaseConfig = {
-  apiKey: "AIzaSyCORbF2TnPVLFAFNlM4iO3x3St58qJd2DE",
-  authDomain: "japan2027-a13a2.firebaseapp.com",
-  projectId: "japan2027-a13a2",
-  storageBucket: "japan2027-a13a2.firebasestorage.app",
-  messagingSenderId: "368649571470",
-  appId: "1:368649571470:web:f882c44064aa2844fb4ddf",
-  measurementId: "G-M9G4D5G4YR"
-};
-
-// Initialize Firebase
-const app = initializeApp(firebaseConfig);
-const analytics = getAnalytics(app);    // ========================================================
+    const firebaseConfig = {
+      apiKey: "AIzaSyCORbF2TnPVLFAFNlM4iO3x3St58qJd2DE",
+      authDomain: "japan2027-a13a2.firebaseapp.com",
+      projectId: "japan2027-a13a2",
+      storageBucket: "japan2027-a13a2.firebasestorage.app",
+      messagingSenderId: "368649571470",
+      appId: "1:368649571470:web:f882c44064aa2844fb4ddf",
+      measurementId: "G-M9G4D5G4YR"
+    };
 
     let db = null;
     let roomCode = "";
@@ -266,13 +253,16 @@ const analytics = getAnalytics(app);    // =====================================
     }
 
     function initFirebase() {
-      if (!firebaseConfig.projectId || firebaseConfig.projectId.includes("請替換")) {
-        setSyncStatus("err", "尚未設定");
-        showAlert("⚠️ 尚未填入你的 <b>firebaseConfig</b>！請打開 <code>index.html</code>，貼上你在 Firebase 複製的設定金鑰。");
-        return false;
-      }
       const fbApp = initializeApp(firebaseConfig);
-      db = getFirestore(fbApp);
+      try {
+        db = initializeFirestore(fbApp, {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager()
+          })
+        });
+      } catch (e) {
+        db = getFirestore(fbApp);
+      }
       return true;
     }
 
@@ -292,13 +282,13 @@ const analytics = getAnalytics(app);    // =====================================
       const handleError = (err) => {
         console.error(err);
         setSyncStatus("err", "權限不足");
-        showAlert(`❌ 無法讀取旅程「<b>${escapeHtml(roomCode)}</b>」。<br>請確認右上角「🔑 密語」是否與你在 Firebase Rules 裡設定的完全一致！`);
+        showAlert(`❌ 無法讀取旅程「<b>${escapeHtml(roomCode)}</b>」。<br>請確認右上角「🔑 密語」是否與你在 Firebase Rules 裡設定的完全一致，且已按下「發布」！`);
       };
 
       unsubDays = onSnapshot(daysRef, (snap) => {
         days = snap.docs.map(d => ({ id: d.id, ...d.data() }))
           .sort((a, b) => (Number(a.order || 99) - Number(b.order || 99)) || String(a.date || "").localeCompare(String(b.date || "")));
-        setSyncStatus("ok", "即時同步中");
+        setSyncStatus(navigator.onLine ? "ok" : "wait", navigator.onLine ? "即時同步中" : "離線快取");
         renderDaySelect();
         renderTimeline();
       }, handleError);
@@ -380,7 +370,7 @@ const analytics = getAnalytics(app);    // =====================================
         return `
           <div>
             ${transitHtml}
-            <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               ${item.photo ? `<img src="${escapeHtml(item.photo)}" alt="景點照片" class="w-full h-44 object-cover bg-slate-100" loading="lazy" />` : ""}
               <div class="p-4">
                 <div class="flex items-start justify-between gap-2">
@@ -432,6 +422,10 @@ const analytics = getAnalytics(app);    // =====================================
         }).catch(() => prompt("複製以下連結傳給旅伴：", url));
       },
       openDayModal(isEdit = false) {
+        if (!roomCode) {
+          alert("請先輸入旅程專屬密語！");
+          return this.openRoomModal();
+        }
         editingDayId = isEdit ? selectedDayId : null;
         const d = isEdit ? days.find(x => x.id === selectedDayId) : null;
         document.getElementById("dayModalTitle").textContent = isEdit ? "編輯這一天" : "新增行程天數";
@@ -485,7 +479,6 @@ const analytics = getAnalytics(app);    // =====================================
         reader.onload = (ev) => {
           const img = new Image();
           img.onload = () => {
-            // 自動壓縮圖片避免超過單筆資料庫大小限制
             const maxW = 640;
             const scale = Math.min(1, maxW / img.width);
             const canvas = document.createElement("canvas");
@@ -538,8 +531,21 @@ const analytics = getAnalytics(app);    // =====================================
       if (savedTrip) {
         connectRoom(savedTrip);
       } else {
-        app.openRoomModal();
+        window.app.openRoomModal();
       }
+    }
+
+    // 監聽網路狀態
+    window.addEventListener("online", () => {
+      if (roomCode) setSyncStatus("ok", "即時同步中");
+    });
+    window.addEventListener("offline", () => {
+      if (roomCode) setSyncStatus("wait", "離線快取");
+    });
+
+    // 註冊離線網頁快取 (若有上傳 sw.js 會自動啟用)
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
     }
   </script>
 </body>
